@@ -39,6 +39,8 @@ from .utils import (
     add_timedelta_via_utc,
     extract_xml,
     get_15min_datetime,
+    get_datetime_from_ordinal_hour,
+    get_datetime_from_periodo_15min,
     get_fascia,
     get_hour_datetime,
     get_next_date,
@@ -54,6 +56,38 @@ tz_pun: ZoneInfo = ZoneInfo("Europe/Rome")
 MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
 MAX_ARCHIVE_FILES = 128
+
+
+def _merge_zonal_prices(result: PunData, previous: PunData, today: date) -> None:
+    """Keep verified prices only for the same zone and exact market interval."""
+    for curve, periods, timestamp in (
+        ("prezzi_zonali", 1, get_datetime_from_ordinal_hour),
+        ("prezzi_zonali_15min", 4, get_datetime_from_periodo_15min),
+    ):
+        downloaded = getattr(result, curve)
+        cached = getattr(previous, curve) if result.zona == previous.zona else {}
+        merged: dict[str, float] = {}
+        coverage = {}
+        for day in (today, today + timedelta(days=1)):
+            expected = periods * get_total_hours(day)
+            received = retained = 0
+            for period in range(1, expected + 1):
+                key = str(timestamp(day, period))
+                if (price := downloaded.get(key)) is not None:
+                    merged[key] = price
+                    received += 1
+                elif type(cached_price := cached.get(key)) in (int, float) and isfinite(
+                    cached_price
+                ):
+                    merged[key] = cached_price
+                    retained += 1
+            coverage[day.isoformat()] = {
+                "attesi": expected,
+                "scaricati": received,
+                "da_cache": retained,
+            }
+        setattr(result, curve, merged)
+        result.copertura_zonale[curve] = coverage
 
 
 def _parse_download(payload: bytes, previous: PunData, today: date) -> PunData:
@@ -85,6 +119,7 @@ def _parse_download(payload: bytes, previous: PunData, today: date) -> PunData:
         if price is not None
     ):
         raise UpdateFailed("L'archivio GME contiene un prezzo non finito.")
+    _merge_zonal_prices(result, previous, today)
     return result
 
 
@@ -433,6 +468,17 @@ class PUNDataUpdateCoordinator(DataUpdateCoordinator):
             await self._async_update_data()
             if self._stopped:
                 return
+            now = dt_util.now(time_zone=tz_pun)
+            required_days = [now.date().isoformat()]
+            if now.hour >= 15:
+                required_days.append((now.date() + timedelta(days=1)).isoformat())
+            for curve, coverage in self.pun_data.copertura_zonale.items():
+                for day in required_days:
+                    entry = coverage[day]
+                    if entry["scaricati"] < entry["attesi"]:
+                        raise UpdateFailed(
+                            f"Copertura zonale incompleta: {curve}, {day}."
+                        )
 
             # Se non ci sono eccezioni, ha avuto successo
             # Ricarica i tentativi per la prossima esecuzione

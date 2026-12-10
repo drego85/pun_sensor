@@ -43,6 +43,30 @@ async def test_automatic_daily_download(
     assert await hass.config_entries.async_unload(config_entry.entry_id)
 
 
+async def test_missing_tomorrow_becomes_retryable_after_publication(
+    hass, config_entry, freezer, aioclient_mock, price_archive
+):
+    """Tomorrow is optional in the morning and checked from 15:00 Italian time."""
+    freezer.move_to("2026-12-10T12:00:00+00:00")
+    day = date(2026, 12, 10)
+    aioclient_mock.get(GME_URL, content=price_archive([day]))
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    coordinator = hass.data[DOMAIN][config_entry.entry_id]
+    await coordinator.update_pun()
+    assert coordinator.last_update_success
+    retries = len(coordinator.web_retries)
+
+    freezer.move_to("2026-12-10T14:00:00+00:00")
+    await coordinator.update_pun()
+    assert not coordinator.last_update_success
+    assert len(coordinator.web_retries) == retries - 1
+    assert float(hass.states.get("sensor.pun_prezzo_zonale").state) == pytest.approx(
+        0.1
+    )
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
 @pytest.mark.parametrize("day_string", ["2026-11-12", "2026-11-30"])
 async def test_midnight_uses_cached_next_day_without_old_monthly_average(
     *, hass, config_entry, freezer, aioclient_mock, price_archive, day_string
@@ -68,6 +92,12 @@ async def test_midnight_uses_cached_next_day_without_old_monthly_average(
     assert coordinator.orario_prezzo.date() == tomorrow
     for entity in ("sensor.pun_orario", "sensor.pun_prezzo_zonale_15min"):
         assert float(hass.states.get(entity).state) == 0.1
-    assert hass.states.get("sensor.pun_mono_orario").state == "unavailable"
+    monthly = hass.states.get("sensor.pun_mono_orario")
+    if day.month == tomorrow.month:
+        assert float(monthly.state) == pytest.approx(0.1)
+        assert monthly.attributes["dati_del"] == day_string
+        assert monthly.attributes["dati_non_aggiornati"] is True
+    else:
+        assert monthly.state == "unavailable"
     assert len(aioclient_mock.mock_calls) == calls_before_midnight
     assert await hass.config_entries.async_unload(config_entry.entry_id)

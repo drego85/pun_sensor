@@ -27,6 +27,7 @@ class PunData:
         # Prezzi zonali e PUN a 15 minuti
         self.prezzi_zonali_15min: dict[str, float | None] = {}
         self.pun_15min: dict[str, float | None] = {}
+        self.copertura_zonale: dict[str, dict[str, dict[str, int]]] = {}
 
 
 class Fascia(Enum):

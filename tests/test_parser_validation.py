@@ -1,7 +1,7 @@
 """Reject ambiguous or malformed market intervals before replacing good data."""
 
 from copy import deepcopy
-from datetime import date
+from datetime import date, timedelta
 from io import BytesIO
 from zipfile import ZipFile
 
@@ -9,7 +9,10 @@ import defusedxml.ElementTree as ET
 import pytest
 
 from custom_components.pun_sensor.coordinator import _parse_download
-from custom_components.pun_sensor.interfaces import Fascia, PunData
+from custom_components.pun_sensor.interfaces import Fascia, PunData, Zona
+from custom_components.pun_sensor.utils import get_total_hours
+
+from .test_sensor import GME_URL
 
 
 def modified_archive(payload, modify):
@@ -80,3 +83,75 @@ def test_record_dates_must_match_file_date(price_archive, quarterly):
 
     with pytest.raises(ValueError, match="Data incoerente"):
         _parse_download(modified_archive(valid, change_date), PunData(), day)
+
+
+@pytest.mark.parametrize(
+    "day", [date(2026, 3, 29), date(2026, 10, 25), date(2026, 12, 10)]
+)
+def test_partial_zonal_download_keeps_exact_valid_intervals(price_archive, day):
+    """Keep prior values for exact periods, preferring new values including zero."""
+    tomorrow = day + timedelta(days=1)
+    initial = PunData()
+    initial.zona = Zona.NORD
+    previous = _parse_download(price_archive([day, tomorrow]), initial, day)
+    previous.prezzi_zonali["2025-01-01 00:00:00+01:00"] = 0.3
+
+    def remove_zone(_name, root):
+        root[0].remove(root[0].find("NORD"))
+        return False
+
+    blob = modified_archive(price_archive([day], "0,0"), remove_zone)
+    merged = _parse_download(blob, previous, day)
+    cold = _parse_download(blob, initial, day)
+    for curve, scale in (("prezzi_zonali", 1), ("prezzi_zonali_15min", 4)):
+        coverage = merged.copertura_zonale[curve]
+        assert coverage[day.isoformat()] == {
+            "attesi": scale * get_total_hours(day),
+            "scaricati": scale * get_total_hours(day) - 1,
+            "da_cache": 1,
+        }
+        assert coverage[tomorrow.isoformat()]["da_cache"] == scale * get_total_hours(
+            tomorrow
+        )
+        merged_prices = getattr(merged, curve)
+        assert "2025-01-01 00:00:00+01:00" not in merged_prices
+        first = next(iter(merged_prices))
+        assert first not in getattr(cold, curve)
+        assert merged_prices[first] == 0.1
+        assert list(merged_prices.values())[1] == 0.0
+        assert getattr(previous, curve)[first] == 0.1
+
+
+async def test_zonal_partial_download_keeps_state_and_retries(
+    hass, config_entry, freezer, aioclient_mock, price_archive
+):
+    """An incomplete zonal payload is visible and retried, not a clean success."""
+    freezer.move_to("2026-12-10T09:00:00+00:00")
+    day = date(2026, 12, 10)
+    aioclient_mock.get(GME_URL, content=price_archive([day]))
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    coordinator = hass.data["pun_sensor"][config_entry.entry_id]
+    await coordinator.update_pun()
+    assert coordinator.last_update_success
+    retries = len(coordinator.web_retries)
+
+    def remove_zone(_name, root):
+        for row in root:
+            row.remove(row.find("NORD"))
+        return False
+
+    aioclient_mock.clear_requests()
+    broken = modified_archive(price_archive([day], "200,0"), remove_zone)
+    aioclient_mock.get(GME_URL, content=broken)
+    await coordinator.update_pun()
+    assert not coordinator.last_update_success
+    assert len(coordinator.web_retries) == retries - 1
+    state = hass.states.get("sensor.pun_prezzo_zonale")
+    assert float(state.state) == pytest.approx(0.1)
+    assert state.attributes["copertura_download"][day.isoformat()] == {
+        "attesi": 24,
+        "scaricati": 0,
+        "da_cache": 24,
+    }
+    assert await hass.config_entries.async_unload(config_entry.entry_id)

@@ -68,6 +68,27 @@ def _price_data_status(
     }
 
 
+def _monthly_data_date(value: object, today: date) -> date | None:
+    """Keep dated estimates within their original market month."""
+    try:
+        day = date.fromisoformat(value) if isinstance(value, str) else value
+    except ValueError:
+        return None
+    if isinstance(day, date) and today.replace(day=1) <= day <= today:
+        return day
+    return None
+
+
+def _zonal_coverage(
+    coordinator: PUNDataUpdateCoordinator, curve: str
+) -> dict[str, Any]:
+    """Expose the latest download and its numeric interval coverage."""
+    return {
+        "ultimo_download": coordinator.last_successful_update,
+        "copertura_download": coordinator.pun_data.copertura_zonale.get(curve, {}),
+    }
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     config: ConfigEntry,
@@ -194,12 +215,13 @@ class PUNSensorEntity(CoordinatorEntity, SensorEntity, RestoreEntity):
         # Recupera lo stato precedente, se esiste
         if (old_data := await self.async_get_last_extra_data()) is not None:
             today = dt_util.now(time_zone=tz_pun).date()
-            if old_data.as_dict().get("data_date") != today.isoformat():
+            saved_date = _monthly_data_date(old_data.as_dict().get("data_date"), today)
+            if saved_date is None:
                 return
             if (old_native_value := old_data.as_dict().get("native_value")) is not None:
                 self._available = True
                 self._native_value = old_native_value
-                self._data_date = today
+                self._data_date = saved_date
 
     @property
     def should_poll(self) -> bool:
@@ -210,7 +232,11 @@ class PUNSensorEntity(CoordinatorEntity, SensorEntity, RestoreEntity):
     def available(self) -> bool:
         """Determina se il valore è disponibile."""
         return (
-            self._available and self._data_date == dt_util.now(time_zone=tz_pun).date()
+            self._available
+            and _monthly_data_date(
+                self._data_date, dt_util.now(time_zone=tz_pun).date()
+            )
+            is not None
         )
 
     @property
@@ -347,6 +373,7 @@ class PrezzoFasciaPUNSensorEntity(CoordinatorEntity, SensorEntity, RestoreEntity
         self._native_value: float = 0
         self._friendly_name: str = "Prezzo fascia corrente"
         self._data_date: date | None = None
+        self._monthly_prices: dict[str, float] = {}
 
     def _handle_coordinator_update(self) -> None:
         """Gestisce l'aggiornamento dei dati dal coordinator."""
@@ -362,16 +389,21 @@ class PrezzoFasciaPUNSensorEntity(CoordinatorEntity, SensorEntity, RestoreEntity
             self.async_write_ha_state()
             return
 
-        if self.coordinator.last_successful_update is not None:
+        if (
+            coordinator_event == EVENT_UPDATE_PUN
+            and self.coordinator.last_successful_update is not None
+        ):
             self._data_date = self.coordinator.last_successful_update.date()
+            self._monthly_prices = {
+                fascia.value: self.coordinator.pun_values.value[fascia]
+                for fascia in (Fascia.F1, Fascia.F2, Fascia.F3)
+                if self.coordinator.pun_data.pun[fascia]
+            }
 
         if self.coordinator.fascia_corrente is not None:
-            self._available = (
-                len(self.coordinator.pun_data.pun[self.coordinator.fascia_corrente]) > 0
-            )
-            self._native_value = self.coordinator.pun_values.value[
-                self.coordinator.fascia_corrente
-            ]
+            price = self._monthly_prices.get(self.coordinator.fascia_corrente.value)
+            self._available = price is not None
+            self._native_value = price if price is not None else 0
             self._friendly_name = (
                 f"Prezzo fascia corrente ({self.coordinator.fascia_corrente.value})"
             )
@@ -389,6 +421,7 @@ class PrezzoFasciaPUNSensorEntity(CoordinatorEntity, SensorEntity, RestoreEntity
                 "native_value": self._native_value if self.available else None,
                 "friendly_name": self._friendly_name if self._available else None,
                 "data_date": self._data_date.isoformat() if self._data_date else None,
+                "monthly_prices": self._monthly_prices if self.available else {},
                 "fascia": self.coordinator.fascia_corrente.value
                 if self.coordinator.fascia_corrente
                 else None,
@@ -404,20 +437,20 @@ class PrezzoFasciaPUNSensorEntity(CoordinatorEntity, SensorEntity, RestoreEntity
             today = dt_util.now(time_zone=tz_pun).date()
             saved = old_data.as_dict()
             current_band = self.coordinator.fascia_corrente
-            if (
-                saved.get("data_date") != today.isoformat()
-                or current_band is None
-                or saved.get("fascia") != current_band.value
-            ):
+            saved_date = _monthly_data_date(saved.get("data_date"), today)
+            if saved_date is None or current_band is None:
                 return
-            if (old_native_value := old_data.as_dict().get("native_value")) is not None:
-                self._available = True
-                self._native_value = old_native_value
-                self._data_date = today
+            self._monthly_prices = saved.get("monthly_prices") or {}
             if (
-                old_friendly_name := old_data.as_dict().get("friendly_name")
-            ) is not None:
-                self._friendly_name = old_friendly_name
+                saved.get("fascia") == current_band.value
+                and (old_native_value := saved.get("native_value")) is not None
+            ):
+                self._monthly_prices.setdefault(current_band.value, old_native_value)
+            self._data_date = saved_date
+            if (price := self._monthly_prices.get(current_band.value)) is not None:
+                self._available = True
+                self._native_value = price
+                self._friendly_name = f"Prezzo fascia corrente ({current_band.value})"
 
     @property
     def should_poll(self) -> bool:
@@ -428,7 +461,11 @@ class PrezzoFasciaPUNSensorEntity(CoordinatorEntity, SensorEntity, RestoreEntity
     def available(self) -> bool:
         """Determina se il valore è disponibile."""
         return (
-            self._available and self._data_date == dt_util.now(time_zone=tz_pun).date()
+            self._available
+            and _monthly_data_date(
+                self._data_date, dt_util.now(time_zone=tz_pun).date()
+            )
+            is not None
         )
 
     @property
@@ -500,9 +537,7 @@ class PrezzoZonaleSensorEntity(CoordinatorEntity, SensorEntity, RestoreEntity):
                     f"Prezzo zonale ({self.coordinator.pun_data.zona.value})"
                 )
                 # Verifica che il coordinator abbia i prezzi
-                if self.coordinator.pun_data.prezzi_zonali:
-                    # Copia i dati dal coordinator in locale (per il backup)
-                    self._prezzi_zonali = dict(self.coordinator.pun_data.prezzi_zonali)
+                self._prezzi_zonali = dict(self.coordinator.pun_data.prezzi_zonali)
             else:
                 # Nessuna zona impostata
                 self._friendly_name = "Prezzo zonale"
@@ -595,6 +630,8 @@ class PrezzoZonaleSensorEntity(CoordinatorEntity, SensorEntity, RestoreEntity):
             # Valori delle fasce orarie
             if (old_prezzi_zonali := old_data_dict.get("prezzi_zonali")) is not None:
                 self._prezzi_zonali = old_prezzi_zonali
+                if old_zona_str is not None:
+                    self.coordinator.pun_data.prezzi_zonali.update(old_prezzi_zonali)
 
                 # Controlla se il prezzo orario esiste per l'ora corrente
                 if str(self.coordinator.orario_prezzo) in self._prezzi_zonali:
@@ -673,8 +710,7 @@ class PrezzoZonaleSensorEntity(CoordinatorEntity, SensorEntity, RestoreEntity):
                     str(data_ora_prezzo)
                 )
 
-        # Restituisce gli attributi
-        return attributes
+        return attributes | _zonal_coverage(self.coordinator, "prezzi_zonali")
 
 
 class PrezzoZonale15MinSensorEntity(CoordinatorEntity, SensorEntity, RestoreEntity):
@@ -720,11 +756,9 @@ class PrezzoZonale15MinSensorEntity(CoordinatorEntity, SensorEntity, RestoreEnti
                     f"Prezzo zonale 15 min ({self.coordinator.pun_data.zona.value})"
                 )
                 # Verifica che il coordinator abbia i prezzi
-                if self.coordinator.pun_data.prezzi_zonali_15min:
-                    # Copia i dati dal coordinator in locale (per il backup)
-                    self._prezzi_zonali_15min = dict(
-                        self.coordinator.pun_data.prezzi_zonali_15min
-                    )
+                self._prezzi_zonali_15min = dict(
+                    self.coordinator.pun_data.prezzi_zonali_15min
+                )
             else:
                 # Nessuna zona impostata
                 self._friendly_name = "Prezzo zonale 15 min"
@@ -822,6 +856,10 @@ class PrezzoZonale15MinSensorEntity(CoordinatorEntity, SensorEntity, RestoreEnti
                 old_prezzi_zonali_15min := old_data_dict.get("prezzi_zonali_15min")
             ) is not None:
                 self._prezzi_zonali_15min = old_prezzi_zonali_15min
+                if old_zona_str is not None:
+                    self.coordinator.pun_data.prezzi_zonali_15min.update(
+                        old_prezzi_zonali_15min
+                    )
 
                 # Controlla se il prezzo a 15 minuti esiste per il periodo corrente
                 if (
@@ -905,8 +943,7 @@ class PrezzoZonale15MinSensorEntity(CoordinatorEntity, SensorEntity, RestoreEnti
                     str(data_ora_prezzo)
                 )
 
-        # Restituisce gli attributi
-        return attributes
+        return attributes | _zonal_coverage(self.coordinator, "prezzi_zonali_15min")
 
 
 class PUNOrarioSensorEntity(CoordinatorEntity, SensorEntity, RestoreEntity):

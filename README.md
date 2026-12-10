@@ -1,19 +1,18 @@
 # Prezzi PUN del mese
 
+Questo è un fork mantenuto da [drego85](https://github.com/drego85).
+Grazie a [virtualdj](https://github.com/virtualdj) per l'idea e il lavoro iniziale
+su [pun_sensor](https://github.com/virtualdj/pun_sensor) e
+[pun-fasce](https://github.com/virtualdj/pun-fasce).
+
 [![marketplace_badge](https://img.shields.io/badge/Home_Assistant-Marketplace-41BDF5.svg?style=for-the-badge)](https://www.home-assistant.io/integrations/marketplace/)
 
 [![Validate](https://github.com/drego85/pun_sensor/actions/workflows/validate.yaml/badge.svg?branch=master)](https://github.com/drego85/pun_sensor/actions/workflows/validate.yaml)
 [![release](https://img.shields.io/github/v/release/drego85/pun_sensor?style=flat-square)](https://github.com/drego85/pun_sensor/releases)
 
-Fork di [virtualdj/pun_sensor](https://github.com/virtualdj/pun_sensor), mantenuto da
-[drego85](https://github.com/drego85). Le correzioni generiche vengono preparate con
-test di regressione per poterle proporre anche al progetto originale. I riferimenti
-storici e l'attribuzione agli autori originali sono conservati.
-
-Il fork è in sviluppo: è disponibile una prerelease di prova, non ancora una
-release stabile. Le correzioni successive restano sul ramo `fix/reliability`
-finché non vengono incluse in un nuovo pacchetto di release.
-Non installare un branch di sviluppo su un'istanza di produzione senza backup.
+Il ramo principale è `master`. Per l'installazione usare una
+[release del fork](https://github.com/drego85/pun_sensor/releases), non un ramo
+di sviluppo.
 
 Integrazione per **Home Assistant** (basata inizialmente sullo script [pun-fasce](https://github.com/virtualdj/pun-fasce)) che mostra i prezzi stimati del mese corrente per fasce orarie (F1, F2, F3, mono-oraria e F23\*) nonché la fascia oraria attuale.
 
@@ -23,9 +22,10 @@ Oltre a questo, sono stati inseriti un sensore con il prezzo del PUN orario e un
 
 ## Installazione in Home Assistant
 
-Per la prerelease abilitare le versioni beta nel Marketplace e selezionare
-esplicitamente il tag desiderato. Non installare il vecchio `master` per ottenere
-le correzioni del ramo `fix/reliability`.
+Il repository da aggiungere è **[drego85/pun_sensor](https://github.com/drego85/pun_sensor)**.
+Il fork usa lo stesso dominio `pun_sensor`: non installare in parallelo l'originale
+e il fork. Prima di passare all'altro repository, fare un backup e conservare la
+configurazione dell'integrazione.
 
 ### Home Assistant 2026.11 e successive
 
@@ -50,7 +50,22 @@ a destra, scegliendo *Add custom repository* e aggiungendo
 
 ### Installazione manuale
 
-Installare **manualmente** clonando o copiando questa repository e poi copiando la cartella `custom_components/pun_sensor` nella cartella `/custom_components/pun_sensor` di Home Assistant, che andrà successivamente riavviato.
+Scaricare `pun_sensor.zip` dagli asset della
+[release del fork](https://github.com/drego85/pun_sensor/releases).
+Estrarre i file in `custom_components/pun_sensor` nella directory di
+configurazione di Home Assistant, poi riavviare Home Assistant.
+
+## Disponibilità e freschezza dei dati
+
+- Le medie mensili restano visibili a mezzanotte entro lo stesso mese. L'attributo
+  `dati_del` indica fino a quale data sono calcolate; `dati_non_aggiornati`
+  segnala se non comprendono ancora oggi o se l'ultimo aggiornamento è fallito.
+  Non viene mostrata la media del mese precedente come valore del nuovo mese.
+- I prezzi zonali mantengono gli intervalli già validi della stessa zona se un
+  download è parziale. Un intervallo senza un prezzo valido resta senza valore.
+  Gli attributi `ultimo_download` e `copertura_download` distinguono gli intervalli
+  attesi, scaricati e recuperati dalla cache per oggi e domani. Le lacune di oggi
+  e, dalle 15:00 italiane, quelle di domani vengono ritentate.
 
 ### Configurazione
 
@@ -142,12 +157,11 @@ In maniera simile al prezzo zonale, anche i valori del PUN orario (nome sensore:
 
 Le medie mensili e il prezzo della fascia corrente espongono anche gli attributi
 `dati_del`, `ultimo_aggiornamento` e `dati_non_aggiornati`. Un errore di rete non
-cancella l'ultima acquisizione valida della giornata, ma la contrassegna come non
+cancella l'ultima media valida dello stesso mese, ma la contrassegna come non
 aggiornata. Il semplice passaggio di ora o fascia non cancella l'errore di download.
-Le medie del giorno precedente e i vecchi backup senza data non vengono mostrati
-come medie aggiornate: occorre una nuova acquisizione. Il ripristino del prezzo
-della fascia corrente richiede anche che la fascia memorizzata corrisponda a quella
-attuale. I prezzi orari e a 15 minuti restano legati al loro preciso intervallo.
+I vecchi backup senza data non vengono ripristinati come medie attuali. Per il
+prezzo della fascia corrente serve un valore disponibile proprio per quella
+fascia. I prezzi orari e a 15 minuti restano legati al loro preciso intervallo.
 
 È possibile abilitare la registrazione dei log tramite l'interfaccia grafica in **Impostazioni > Dispositivi e servizi > Prezzi PUN del mese** e cliccando sul pulsante **⋮ > Abilita la registrazione di debug**.
 
